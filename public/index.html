@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Blue Green Login</title>
+
+  <style>
+    :root {
+      --primary: #2563eb;
+      --background: #eff6ff;
+    }
+
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: var(--background);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    .login-box {
+      background: white;
+      width: 340px;
+      padding: 35px;
+      border-radius: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+    }
+
+    h2 {
+      color: var(--primary);
+      text-align: center;
+    }
+
+    .version {
+      text-align: center;
+      color: #64748b;
+      font-size: 13px;
+      margin-bottom: 25px;
+    }
+
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 12px;
+      margin: 8px 0 18px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+    }
+
+    button {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      background: var(--primary);
+      color: white;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: bold;
+    }
+
+    #result {
+      text-align: center;
+      margin-top: 18px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="login-box">
+    <h2>Welcome Back</h2>
+
+    <div class="version" id="version">Loading...</div>
+
+    <form id="loginForm">
+      <label>Username</label>
+      <input type="text" id="username" placeholder="Enter username" required>
+
+      <label>Password</label>
+      <input type="password" id="password" placeholder="Enter password" required>
+
+      <button type="submit">Login</button>
+    </form>
+
+    <div id="result"></div>
+  </div>
+
+  <script>
+    async function loadVersion() {
+      const response = await fetch("/version");
+      const data = await response.json();
+
+      document.documentElement.style.setProperty(
+        "--primary",
+        data.environment === "green" ? "#16a34a" : "#2563eb"
+      );
+
+      document.documentElement.style.setProperty(
+        "--background",
+        data.environment === "green" ? "#ecfdf5" : "#eff6ff"
+      );
+
+      document.getElementById("version").innerText =
+        data.environment.toUpperCase() + " ENVIRONMENT | v" + data.version;
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value
+        })
+      });
+
+      const data = await response.json();
+
+      document.getElementById("result").innerText = data.message;
+    });
+
+    loadVersion();
+  </script>
+</body>
+</html>
