@@ -44,6 +44,7 @@ jobs:
   # =====================================
   # STAGE 2: DEPLOY TO K3D ON EC2
   # =====================================
+  
   deploy:
     name: Deploy Blue Green
     runs-on: ubuntu-latest
@@ -51,8 +52,7 @@ jobs:
 
     steps:
       - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.2
-
+        uses: appleboy/ssh-action@v1.2.5
         env:
           IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE }}
           IMAGE_TAG: 1.0.${{ github.run_number }}
@@ -73,16 +73,13 @@ jobs:
             echo "================================"
 
             echo "Checking Kubernetes cluster..."
-
             kubectl get nodes
 
-            # Detect active environment
             CURRENT=$(kubectl get svc login-service \
               -o jsonpath='{.spec.selector.version}')
 
             echo "Current environment: $CURRENT"
 
-            # Select inactive environment
             if [ "$CURRENT" = "blue" ]; then
               TARGET="green"
             elif [ "$CURRENT" = "green" ]; then
@@ -94,10 +91,9 @@ jobs:
 
             DEPLOYMENT="login-app-${TARGET}"
 
-            echo "Target environment: $TARGET"
+            echo "Target: ${TARGET}"
             echo "Image: ${IMAGE_REPOSITORY}:${IMAGE_TAG}"
 
-            # Deploy inactive environment
             kubectl apply -f - <<EOF
             apiVersion: apps/v1
             kind: Deployment
@@ -154,38 +150,32 @@ jobs:
                           memory: 256Mi
             EOF
 
-            echo "Waiting for deployment readiness..."
-
-            kubectl rollout status deployment/${DEPLOYMENT} \
-              --timeout=180s
+            echo "Waiting for deployment..."
+            kubectl rollout status deployment/${DEPLOYMENT} --timeout=180s
 
             echo "Checking target pods..."
-
             kubectl get pods -l app=login,version=${TARGET}
 
-            # Switch traffic to target environment
             echo "Switching traffic to ${TARGET}..."
 
             kubectl patch service login-service \
               --type=merge \
               -p "{\"spec\":{\"selector\":{\"app\":\"login\",\"version\":\"${TARGET}\"}}}"
 
-            # Smoke test through Kubernetes Service
             echo "Running smoke test..."
 
-            if kubectl run bg-smoke-${IMAGE_TAG##*.} \
+            RESULT=$(kubectl run bg-smoke-${IMAGE_TAG##*.} \
               --image=curlimages/curl:8.12.1 \
               --restart=Never \
               --rm -i \
               --quiet \
               --command -- \
               curl -fsS --retry 5 --retry-connrefused \
-              --retry-delay 2 http://login-service/version; then
+              --retry-delay 2 http://login-service/version)
 
-              echo "Smoke test successful!"
+            echo "$RESULT"
 
-            else
-
+            if ! echo "$RESULT" | grep -F "\"version\":\"${APP_VERSION}\""; then
               echo "Smoke test failed!"
               echo "Rolling back to ${CURRENT}..."
 
@@ -194,7 +184,6 @@ jobs:
                 -p "{\"spec\":{\"selector\":{\"app\":\"login\",\"version\":\"${CURRENT}\"}}}"
 
               exit 1
-
             fi
 
             echo "================================"
