@@ -1,0 +1,54 @@
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: login-app-blue
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: login
+      version: blue
+  template:
+    metadata:
+      labels:
+        app: login
+        version: blue
+    spec:
+      containers:
+        - name: login
+          image: haechanlovelove/blue-green-login:1.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+          env:
+            - name: APP_VERSION
+              value: "1.0.0"
+            - name: APP_COLOR
+              value: "blue"
+            - name: DB_HOST
+              value: mysql-service
+            - name: DB_USER
+              value: appuser
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: MYSQL_PASSWORD
+            - name: DB_NAME
+              value: logindb
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

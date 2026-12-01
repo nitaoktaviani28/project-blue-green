@@ -92,7 +92,7 @@ jobs:
               exit 1
             fi
 
-            DEPLOYMENT="login-${TARGET}"
+            DEPLOYMENT="login-app-${TARGET}"
 
             echo "Target environment: $TARGET"
             echo "Image: ${IMAGE_REPOSITORY}:${IMAGE_TAG}"
