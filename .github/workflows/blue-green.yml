@@ -29,16 +29,17 @@ jobs:
       - name: Docker Hub Login
         uses: docker/login-action@v3
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and Push Image
+      - name: Build and Push Docker Image
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            ${{ vars.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_IMAGE }}:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE }}:1.0.${{ github.run_number }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE }}:latest
 
   # =====================================
   # STAGE 2: DEPLOY TO K3D ON EC2
@@ -53,12 +54,12 @@ jobs:
         uses: appleboy/ssh-action@v1.2.2
 
         env:
-          IMAGE_REPOSITORY: ${{ vars.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_IMAGE }}
-          IMAGE_TAG: ${{ github.sha }}
+          IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE }}
+          IMAGE_TAG: 1.0.${{ github.run_number }}
           APP_VERSION: 1.0.${{ github.run_number }}
 
         with:
-          host: ${{ vars.EC2_HOST }}
+          host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
           port: 22
@@ -162,17 +163,17 @@ jobs:
 
             kubectl get pods -l app=login,version=${TARGET}
 
-            # Save current selector for rollback
+            # Switch traffic to target environment
             echo "Switching traffic to ${TARGET}..."
 
             kubectl patch service login-service \
               --type=merge \
               -p "{\"spec\":{\"selector\":{\"app\":\"login\",\"version\":\"${TARGET}\"}}}"
 
-            # Smoke test through the Kubernetes Service
+            # Smoke test through Kubernetes Service
             echo "Running smoke test..."
 
-            if kubectl run bg-smoke-${IMAGE_TAG:0:8} \
+            if kubectl run bg-smoke-${IMAGE_TAG##*.} \
               --image=curlimages/curl:8.12.1 \
               --restart=Never \
               --rm -i \
@@ -205,4 +206,3 @@ jobs:
             kubectl get deployments
             kubectl get pods
             kubectl get svc login-service
-
