@@ -1,0 +1,208 @@
+
+name: Blue Green CI/CD
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blue-green-deployment
+  cancel-in-progress: false
+
+jobs:
+
+  # =====================================
+  # STAGE 1: BUILD AND PUSH DOCKER IMAGE
+  # =====================================
+  build:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Docker Hub Login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_IMAGE }}:${{ github.sha }}
+
+  # =====================================
+  # STAGE 2: DEPLOY TO K3D ON EC2
+  # =====================================
+  deploy:
+    name: Deploy Blue Green
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.2
+
+        env:
+          IMAGE_REPOSITORY: ${{ vars.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_IMAGE }}
+          IMAGE_TAG: ${{ github.sha }}
+          APP_VERSION: 1.0.${{ github.run_number }}
+
+        with:
+          host: ${{ vars.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          port: 22
+          envs: IMAGE_REPOSITORY,IMAGE_TAG,APP_VERSION
+
+          script: |
+            set -eu
+
+            echo "================================"
+            echo "BLUE GREEN DEPLOYMENT"
+            echo "================================"
+
+            echo "Checking Kubernetes cluster..."
+
+            kubectl get nodes
+
+            # Detect active environment
+            CURRENT=$(kubectl get svc login-service \
+              -o jsonpath='{.spec.selector.version}')
+
+            echo "Current environment: $CURRENT"
+
+            # Select inactive environment
+            if [ "$CURRENT" = "blue" ]; then
+              TARGET="green"
+            elif [ "$CURRENT" = "green" ]; then
+              TARGET="blue"
+            else
+              echo "ERROR: Unknown active environment"
+              exit 1
+            fi
+
+            DEPLOYMENT="login-${TARGET}"
+
+            echo "Target environment: $TARGET"
+            echo "Image: ${IMAGE_REPOSITORY}:${IMAGE_TAG}"
+
+            # Deploy inactive environment
+            kubectl apply -f - <<EOF
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: ${DEPLOYMENT}
+            spec:
+              replicas: 2
+              selector:
+                matchLabels:
+                  app: login
+                  version: ${TARGET}
+              template:
+                metadata:
+                  labels:
+                    app: login
+                    version: ${TARGET}
+                spec:
+                  containers:
+                    - name: login
+                      image: ${IMAGE_REPOSITORY}:${IMAGE_TAG}
+                      imagePullPolicy: Always
+                      ports:
+                        - containerPort: 3000
+                      env:
+                        - name: APP_VERSION
+                          value: "${APP_VERSION}"
+                        - name: APP_COLOR
+                          value: "${TARGET}"
+                        - name: DB_HOST
+                          value: mysql-service
+                        - name: DB_USER
+                          value: appuser
+                        - name: DB_PASSWORD
+                          valueFrom:
+                            secretKeyRef:
+                              name: mysql-secret
+                              key: MYSQL_PASSWORD
+                        - name: DB_NAME
+                          value: logindb
+                      readinessProbe:
+                        httpGet:
+                          path: /health
+                          port: 3000
+                        initialDelaySeconds: 5
+                        periodSeconds: 10
+                        timeoutSeconds: 3
+                        failureThreshold: 3
+                      resources:
+                        requests:
+                          cpu: 100m
+                          memory: 128Mi
+                        limits:
+                          cpu: 500m
+                          memory: 256Mi
+            EOF
+
+            echo "Waiting for deployment readiness..."
+
+            kubectl rollout status deployment/${DEPLOYMENT} \
+              --timeout=180s
+
+            echo "Checking target pods..."
+
+            kubectl get pods -l app=login,version=${TARGET}
+
+            # Save current selector for rollback
+            echo "Switching traffic to ${TARGET}..."
+
+            kubectl patch service login-service \
+              --type=merge \
+              -p "{\"spec\":{\"selector\":{\"app\":\"login\",\"version\":\"${TARGET}\"}}}"
+
+            # Smoke test through the Kubernetes Service
+            echo "Running smoke test..."
+
+            if kubectl run bg-smoke-${IMAGE_TAG:0:8} \
+              --image=curlimages/curl:8.12.1 \
+              --restart=Never \
+              --rm -i \
+              --quiet \
+              --command -- \
+              curl -fsS --retry 5 --retry-connrefused \
+              --retry-delay 2 http://login-service/version; then
+
+              echo "Smoke test successful!"
+
+            else
+
+              echo "Smoke test failed!"
+              echo "Rolling back to ${CURRENT}..."
+
+              kubectl patch service login-service \
+                --type=merge \
+                -p "{\"spec\":{\"selector\":{\"app\":\"login\",\"version\":\"${CURRENT}\"}}}"
+
+              exit 1
+
+            fi
+
+            echo "================================"
+            echo "DEPLOYMENT SUCCESSFUL"
+            echo "Active environment: ${TARGET}"
+            echo "Application version: ${APP_VERSION}"
+            echo "================================"
+
+            kubectl get deployments
+            kubectl get pods
+            kubectl get svc login-service
+
